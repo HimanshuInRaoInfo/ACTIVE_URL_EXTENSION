@@ -54,7 +54,6 @@ function updateLiveDataView(data) {
 
   // update chart and full data list (chart uses chronological order)
   renderChart(items.slice().reverse());
-  renderAdditionalCharts(items.slice().reverse());
 
   const tbody = document.getElementById('liveTableBody');
   if (!tbody) return;
@@ -66,26 +65,22 @@ function updateLiveDataView(data) {
 
   // populate table rows (latest first)
   const rows = items.map((it, idx) => {
-    const profile = escapeHtml(it?.profile || it?.profileName || '');
-    const appTitle = escapeHtml(it?.title || it?.owner?.name || it?.historyMatches?.optionString || '');
-  const hist = it?.historyMatches || it?.history || null;
-  const histTitle = escapeHtml(hist?.optionString || hist?.title || '');
-  const histUrl = hist?.url || '';
-  const domain = escapeHtml(getDomain(histUrl));
-    const score = (hist && typeof hist.score !== 'undefined') ? Number(hist.score).toFixed(3) : '';
-    const memoryMB = it?.memoryUsage ? Math.round((it.memoryUsage / (1024*1024)) * 100) / 100 : '';
-
+    const profile = escapeHtml(it?.profile || '');
+    const appTitle = escapeHtml(it?.title || '');
+    const histUrl = it?.url || '';
+    const domain = escapeHtml(getDomain(histUrl));
+    const inTime = it?.in_time;
+    const outTime = it?.out_time;
     const urlHtml = histUrl ? `<a href="#" class="external-link" data-href="${escapeAttr(histUrl)}">${escapeHtml(histUrl)}</a>` : '';
 
     return `<tr>
       <td>${idx + 1}</td>
       <td>${profile}</td>
       <td>${appTitle}</td>
-      <td>${domain}</td>
-      <td>${histTitle}</td>
+      <td>${domain}</td>      
       <td>${urlHtml}</td>
-      <td>${escapeHtml(score)}</td>
-      <td>${escapeHtml(memoryMB)}</td>
+      <td>${inTime}</td>
+      <td>${outTime}</td>
     </tr>`;
   }).join('');
 
@@ -106,8 +101,7 @@ function updateLiveDataView(data) {
 
   // update current tab view (latest item)
   try {
-    const latest = items[0];
-    updateCurrentTabView(latest);
+    updateCurrentTabView(items[0]);
   } catch (err) {
     updateCurrentTabView(null);
   }
@@ -116,65 +110,23 @@ function updateLiveDataView(data) {
 function updateCurrentTabView(item) {
   const titleEl = document.getElementById('currentTitle');
   const profileEl = document.getElementById('currentProfile');
-  const domainEl = document.getElementById('currentDomain');
-  const matchedEl = document.getElementById('currentMatched');
-  const memoryEl = document.getElementById('currentMemory');
-  const actionsEl = document.getElementById('currentActions');
+  const domainEl = document.getElementById('currentDomain');  
 
   if (!item) {
     if (titleEl) titleEl.innerText = 'No active tab';
     if (profileEl) profileEl.innerText = '';
     if (domainEl) domainEl.innerHTML = '';
-    if (matchedEl) matchedEl.innerHTML = '';
-    if (memoryEl) memoryEl.innerHTML = '';
-    if (actionsEl) actionsEl.innerHTML = '';
     return;
   }
 
-  const profile = escapeHtml(item?.profile || item?.profileName || '');
-  const title = escapeHtml(item?.title || item?.owner?.name || '');
-  const hist = item?.historyMatches || item?.history || null;
-  const url = hist?.url || '';
+  const profile = escapeHtml(item?.profile || '');
+  const title = escapeHtml(item?.title || '');
+  const url = item?.url || '';
   const domain = escapeHtml(getDomain(url));
-  const matched = escapeHtml(hist?.optionString || hist?.title || '');
-  const score = (hist && typeof hist.score !== 'undefined') ? Number(hist.score).toFixed(3) : '';
-  const memoryMB = item?.memoryUsage ? Math.round((item.memoryUsage / (1024*1024)) * 100) / 100 : '';
 
   if (titleEl) titleEl.innerText = title || 'No title';
   if (profileEl) profileEl.innerText = profile ? `Profile: ${profile}` : '';
-  if (domainEl) domainEl.innerHTML = domain ? `<strong>Domain:</strong> ${domain}` : '';
-  if (matchedEl) matchedEl.innerHTML = matched ? `<strong>Matched:</strong> ${matched} ${score ? `(<small>${score}</small>)` : ''}` : '';
-  if (memoryEl) memoryEl.innerHTML = memoryMB ? `<strong>Memory:</strong> ${memoryMB} MB` : '';
-
-  if (actionsEl) {
-    const openBtn = document.createElement('button');
-    openBtn.className = 'btn btn-sm btn-primary me-2';
-    openBtn.innerText = 'Open URL';
-    openBtn.disabled = !url;
-    openBtn.addEventListener('click', () => {
-      if (!url) return;
-      if (window.electronAPI && window.electronAPI.openExternal) window.electronAPI.openExternal(url);
-      else window.open(url, '_blank');
-    });
-
-    const copyBtn = document.createElement('button');
-    copyBtn.className = 'btn btn-sm btn-outline-secondary';
-    copyBtn.innerText = 'Copy URL';
-    copyBtn.disabled = !url;
-    copyBtn.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(url || '');
-        copyBtn.innerText = 'Copied';
-        setTimeout(() => copyBtn.innerText = 'Copy URL', 1500);
-      } catch (err) {
-        console.warn('copy failed', err);
-      }
-    });
-
-    actionsEl.innerHTML = '';
-    actionsEl.appendChild(openBtn);
-    actionsEl.appendChild(copyBtn);
-  }
+  if (domainEl) domainEl.innerHTML = domain ? `<strong>Domain:</strong> ${domain}` : '';  
 }
 
 // Render a chart showing top URLs by occurrence (or optionString), latest-first input
@@ -182,8 +134,7 @@ function renderChart(items) {
   // Items here are chronological (oldest -> newest)
   // extract domain per item
   const domains = items.map(it => {
-    const hist = it?.historyMatches || it?.history || null;
-    const url = hist?.url || '';
+    const url = it?.url || '';
     return getDomain(url) || 'unknown';
   });
 
@@ -255,113 +206,6 @@ function renderChart(items) {
   }
 }
 
-// Render additional charts: domain distribution (doughnut), avg score per domain, avg memory per domain
-function renderAdditionalCharts(items) {
-  // chronological items (oldest -> newest)
-  const domains = items.map(it => {
-    const hist = it?.historyMatches || it?.history || null;
-    const url = hist?.url || '';
-    return getDomain(url) || 'unknown';
-  });
-
-  // totals per domain
-  const totals = {};
-  const scoreAcc = {};
-  const scoreCount = {};
-  const memAcc = {};
-  const memCount = {};
-
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    const d = domains[i];
-    totals[d] = (totals[d] || 0) + 1;
-
-    const hist = it?.historyMatches || it?.history || null;
-    const s = (hist && typeof hist.score !== 'undefined') ? Number(hist.score) : NaN;
-    if (!Number.isNaN(s)) {
-      scoreAcc[d] = (scoreAcc[d] || 0) + s;
-      scoreCount[d] = (scoreCount[d] || 0) + 1;
-    }
-
-    const mem = it?.memoryUsage ? (it.memoryUsage / (1024*1024)) : NaN; // MB
-    if (!Number.isNaN(mem)) {
-      memAcc[d] = (memAcc[d] || 0) + mem;
-      memCount[d] = (memCount[d] || 0) + 1;
-    }
-  }
-
-  // pick top domains by total
-  const top = Object.entries(totals).sort((a,b) => b[1]-a[1]).slice(0, 8);
-  const labels = top.map(e => e[0]);
-  const counts = top.map(e => e[1]);
-
-  // Doughnut (distribution)
-  const doughCtx = document.getElementById('domainDoughnut')?.getContext('2d');
-  if (doughCtx) {
-    const colors = labels.map((_, i) => `hsl(${(i*45)%360} 70% 50%)`);
-    if (doughnutInstance) {
-      doughnutInstance.data.labels = labels;
-      doughnutInstance.data.datasets[0].data = counts;
-      doughnutInstance.data.datasets[0].backgroundColor = colors;
-      doughnutInstance.update();
-    } else {
-      try {
-        doughnutInstance = new Chart(doughCtx, {
-          type: 'doughnut',
-          data: { labels: labels, datasets: [{ data: counts, backgroundColor: colors }] },
-          options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } }
-        });
-      } catch (err) { console.warn('doughnut create failed', err); }
-    }
-  }
-
-  // Avg score per domain (bar)
-  const scoreLabels = labels;
-  const avgScores = labels.map(l => {
-    const a = scoreAcc[l] || 0;
-    const c = scoreCount[l] || 0;
-    return c ? (a / c) : 0;
-  });
-  const scoreCtx = document.getElementById('avgScoreBar')?.getContext('2d');
-  if (scoreCtx) {
-    if (scoreChartInstance) {
-      scoreChartInstance.data.labels = scoreLabels;
-      scoreChartInstance.data.datasets[0].data = avgScores;
-      scoreChartInstance.update();
-    } else {
-      try {
-        scoreChartInstance = new Chart(scoreCtx, {
-          type: 'bar',
-          data: { labels: scoreLabels, datasets: [{ label: 'Avg score', data: avgScores, backgroundColor: 'rgba(255,99,132,0.6)' }] },
-          options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true } }, plugins: { legend: { display: false } } }
-        });
-      } catch (err) { console.warn('score chart failed', err); }
-    }
-  }
-
-  // Avg memory per domain (bar)
-  const memVals = labels.map(l => {
-    const a = memAcc[l] || 0;
-    const c = memCount[l] || 0;
-    return c ? Math.round((a / c) * 100) / 100 : 0;
-  });
-  const memCtx = document.getElementById('memoryBar')?.getContext('2d');
-  if (memCtx) {
-    if (memoryChartInstance) {
-      memoryChartInstance.data.labels = labels;
-      memoryChartInstance.data.datasets[0].data = memVals;
-      memoryChartInstance.update();
-    } else {
-      try {
-        memoryChartInstance = new Chart(memCtx, {
-          type: 'bar',
-          data: { labels: labels, datasets: [{ label: 'Avg memory (MB)', data: memVals, backgroundColor: 'rgba(54,162,235,0.6)' }] },
-          options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true } }, plugins: { legend: { display: false } } }
-        });
-      } catch (err) { console.warn('memory chart failed', err); }
-    }
-  }
-}
 
 function escapeHtml(str) {
   if (!str && str !== 0) return '';

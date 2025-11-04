@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Active Tab Sender",
+  "version": "1.0",
+  "description": "Sends the active tab's title and URL to a local Electron app via WebSocket.",
+  "permissions": ["tabs", "activeTab", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Active Tab Sender"
+  }
+}

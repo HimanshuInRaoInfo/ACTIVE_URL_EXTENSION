@@ -1,196 +1,183 @@
-const fs = require("fs");
-const path = require("path");
-const Database = require('better-sqlite3');
-const os = require("os");
-const activeWindow = require("active-win");
-const setupDefaultPaths = require("./history_path");
-const stringFilter = require("./string_filteration");
+const WebSocket = require('ws');
+const http = require('http');
 const Store = require('electron-store');
 
+// Track current tab state and timing
+let currentTab = null;
+let lastSaveTime = null;
+let checkInterval = null;
+
 const store = new Store();
-let chromeUserData = path.join(process.env.LOCALAPPDATA, "Google", "Chrome", "User Data");
-let localStatePath = path.join(chromeUserData, "Local State");
+const WS_PORT = 8765;
+const SAVE_INTERVAL = 10000; // 10 seconds in milliseconds
 
-function readHistory(tempPath) {
-    return new Promise((resolve) => {
-        try {
-            const db = new Database(tempPath, { readonly: true });
-            const query = `
-                SELECT 
-                urls.url AS url,
-                urls.title AS title,
-                datetime((urls.last_visit_time / 1000000) - 11644473600, 'unixepoch') AS last_visit
-                FROM urls
-                WHERE datetime((urls.last_visit_time / 1000000) - 11644473600, 'unixepoch') > datetime('now', '-24 hours')
-                ORDER BY urls.last_visit_time DESC
-            `;
+// Track last tab update time
+let lastTabUpdateTime = 0;
+let activeWsConnection = null;
 
-            const stmt = db.prepare(query);
-            const rows = stmt.all(); // synchronous
-            db.close();
-
-            resolve(rows);
-        } catch (err) {
-            console.error('Error reading history:', err);
-            resolve([]);
-        }
-    });
+function isSameTab(tab1, tab2) {
+    if (!tab1 || !tab2) return false;
+    return tab1.title === tab2.title &&
+        tab1.url === tab2.url &&
+        tab1.profile === tab2.profile;
 }
 
+function updateTabTiming(newTab, forceSave = false) {
+    const now = new Date().toISOString();
 
-function matchActiveTitleToHistory(history, currentApp, profile) {
-    let historyMatches = [];
-    for (const h of history) {
-        const stringResult = stringFilter.compareStrings(currentApp.title.trim(), h.title || "", h.url);
-        if (stringResult.isMatch) {
-            historyMatches.push(stringResult);
+    // If this is a new tab or force save, save it
+    if (!currentTab || !isSameTab(currentTab, newTab) || forceSave) {
+        if (currentTab) {
+            // Update out_time of current tab before switching
+            currentTab.out_time = now;
+            saveToStore(currentTab);
         }
-    }
 
-    if (historyMatches.length > 0) {
-        let foundedApp = currentApp;
-        foundedApp['historyMatches'] = stringFilter.getTopElementByDetails(historyMatches);
-        foundedApp['profile'] = profile;
-        return foundedApp;
-    } else {
-        return null;
+        // Start tracking new tab
+        currentTab = {
+            ...newTab,
+            in_time: now,
+            out_time: null
+        };
+        lastSaveTime = now;
+
+        // For new tabs, save initial record
+        saveToStore(currentTab);
+    } else if (currentTab) {
+        // Same tab, update out_time and save on interval
+        currentTab.out_time = now;
+        saveToStore(currentTab);
+
+        // Update in_time for next interval to be previous out_time
+        currentTab.in_time = now;
+        lastSaveTime = now;
     }
 }
 
-const createPaths = async (currentApp) => {
+function saveToStore(data) {
+    if (!data) return;
+
+    const today = new Date().toISOString().slice(0, 10);
+    const key = `data.${today}`;    
+
     try {
-        const raw = fs.readFileSync(localStatePath, "utf-8");
-        const localState = JSON.parse(raw);
-        const lastActive = localState?.profile?.last_active_profiles;
-        const lastUsedProfile = localState?.profile?.last_used;
-        console.log(lastActive, localState?.profile?.last_used);
-        let results = [];
-        if (Array.isArray(lastActive) && lastActive.length > 0) {
-            const tempPaths = lastActive.map((profile) => {
-                const tempPath = path.join(os.tmpdir(), `${profile}.db`);
-                const localStatePath = path.join(chromeUserData, profile, "History");
-                fs.copyFileSync(localStatePath, tempPath);
-                return { tempPath, profile };
-            })
-            for (let i = 0; i < tempPaths.length;) {
-                let history = await readHistory(tempPaths[i].tempPath);
-                if (history.length === 0) {
-                    console.log("⚠️ No history found.");
-                    i++;
-                } else {
-                    const result = await matchActiveTitleToHistory(history, currentApp, tempPaths[i].profile);
-                    results.push(result);
-                    i++;
-                }
-            }
-            results = results.filter((value) => value);
-            if (results.length > 1) {
-                let defaultProfile = results.filter((result) => result.profile == lastUsedProfile);
-                if (defaultProfile.length > 0) {
-                    return defaultProfile[0];
-                } else {
-                    return results[0];
-                }
-            } else if (results.length > 0) {
-                return results[0]
-            } else {
-                return null;
-            }
-        }
-    } catch (err) {
-        console.warn("Error while getting local state:", err);
-    }
-}
-
-function saveResult(data) {
-    try {
-        if (!data) {
-            return;
-        }
-
-        // Timestamps: set in_time on the incoming log and out_time on the previous log
-        const now = new Date().toISOString();
-        data.in_time = now;
-        // Ensure out_time exists but null until closed
-        data.out_time = null;
-
-        // Get today's date as the key
-        const today = new Date().toISOString().slice(0, 10);
-        const key = `data.${today}`;
-
-        // Get existing data from store (synchronous in main process)
         let existingData = store.get(key, []);
-
-        // If there is a previous entry without out_time, set its out_time to now
-        if (existingData && existingData.length > 0) {
-            const prev = existingData[existingData.length - 1];
-            if (prev && (prev.out_time === undefined || prev.out_time === null)) {
-                try {
-                    prev.out_time = now;
-                } catch (e) {
-                    // defensive: if prev is immutable for some reason, ignore
-                    console.warn('Could not set prev.out_time', e);
-                }
-            }
-        }
-
-        // Append the new log
-        existingData.push(data);
-
-        // Save back to store
+        existingData.push({ ...data }); // Clone to avoid reference issues
         store.set(key, existingData);
-
-        console.log(`✅ Data saved to store for ${today}`);
     } catch (err) {
         console.error('❌ Error saving data:', err);
     }
 }
 
-function applicationName(path, browserPaths) {
-    let currentApplication = "";
-    if (path.toLowerCase().includes("chrome")) {
-        currentApplication = browserPaths.chrome;
-    } else if (path.toLowerCase().includes("edge") || path.toLowerCase().includes("msedge")) {
-        currentApplication = browserPaths.edge;
-    } else if (path.toLowerCase().includes("brave")) {
-        currentApplication = browserPaths.brave;
-    } else if (path.toLowerCase().includes("vivaldi")) {
-        currentApplication = browserPaths.vivaldi;
-    } else if (path.toLowerCase().includes("seamonkey")) {
-        currentApplication = browserPaths.seamonkey;
-    } else if (path.toLowerCase().includes("torch")) {
-        currentApplication = browserPaths.torch;
-    } else if (path.toLowerCase().includes("opera")) {
-        currentApplication = browserPaths.opera;
-    } else if (path.toLowerCase().includes("firefox")) {
-        currentApplication = browserPaths.firefox;
-    } else if (path.toLowerCase().includes("avast")) {
-        currentApplication = browserPaths.avast;
-    } else {
-        currentApplication = false;
+function saveResult(data) {
+    const item = normalizeIncoming(data);
+    if (item) {
+        updateTabTiming(item);
     }
-    return currentApplication;
 }
 
-setInterval(async () => {
-    console.log("\n\n------------- Checking -------------")
-    const currentApplication = activeWindow.sync();
-    console.log("current", currentApplication)
-    if (!currentApplication) return;
-    if (currentApplication?.owner.path) {
-        if (applicationName(currentApplication.owner.path, setupDefaultPaths.setupDefaultPaths()) != false) {
-            let browserPath = applicationName(currentApplication.owner.path, setupDefaultPaths.setupDefaultPaths());
-            console.log("browserPath >> ", browserPath)
-            chromeUserData = path.join(browserPath);
-            localStatePath = path.join(chromeUserData, "Local State");
-            const findApplication = await createPaths(currentApplication);
-            if (findApplication) {
-                console.log("Found Application:", findApplication);
-                saveResult(findApplication);
-            } else {
-                console.log("No Application Found:", findApplication);
-            }
+function normalizeIncoming(tab) {
+    if (!tab) return null;
+    const title = (tab.title || '')
+    const url = (tab.url || '')
+    const profile = tab.profile || tab.profileName || '';
+
+    const item = {
+        title: title,
+        profile: profile,
+        url: url,
+    };
+    
+    return item;
+}
+
+function startWebSocketServer(port = WS_PORT) {
+    // Create a basic HTTP server that accepts POST / with JSON payload
+    const server = http.createServer((req, res) => {
+        if (req.method === 'POST') {
+            let body = '';
+            req.on('data', chunk => { body += chunk.toString(); });
+            req.on('end', () => {
+                try {
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: true }));
+                } catch (err) {
+                    console.warn('Invalid JSON POST payload:', err);
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: 'invalid json' }));
+                }
+            });
+            return;
         }
+        // For other requests, return simple info
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ws: true }));
+    });
+
+    // Attach WebSocket server to the same HTTP server so both use one port
+    const wss = new WebSocket.Server({ server });
+
+    wss.on('connection', (ws, req) => {
+        const remote = req.socket.remoteAddress + ':' + req.socket.remotePort;
+        console.log('WebSocket extension connected:', remote);
+
+        ws.on('message', (message) => {
+            try {
+                const payload = JSON.parse(message.toString());                
+                if (payload && payload.title && payload.url) {
+                    lastTabUpdateTime = Date.now();
+                    if (payload) { saveResult(payload); }
+                }
+            } catch (err) {
+                console.warn('Invalid message from extension (ws):', err);
+            }
+        });
+
+        ws.on('close', () => {
+            console.log('WebSocket extension disconnected:', remote);
+            if (activeWsConnection === ws) {
+                activeWsConnection = null;
+            }
+        });
+
+        ws.on('error', (err) => {
+            console.warn('WebSocket error:', err);
+        });
+
+        // Track active connection
+        activeWsConnection = ws;
+    });
+
+    server.listen(port, '127.0.0.1', () => {
+        console.log(`HTTP+WebSocket server listening on http://127.0.0.1:${port}`);
+    });
+
+    server.on('error', (err) => {
+        console.error('HTTP server error:', err);
+    });
+
+    return { server, wss };
+}
+
+function requestCurrentTab() {
+    if (activeWsConnection && activeWsConnection.readyState === WebSocket.OPEN) {
+        console.log('Requesting current tab info from extension...');
+        activeWsConnection.send(JSON.stringify({ type: 'GET_CURRENT_TAB' }));
+    } else {
+        console.warn('No active WebSocket connection to request tab');
     }
-    console.log("------------- End -------------")
-}, 10000)
+}
+
+// Start server automatically when this module is required by main process
+try {
+    startWebSocketServer();
+    // Set up interval for regular saves and tab checks
+    checkInterval = setInterval(() => {
+        console.log("Requesting current tab")
+        requestCurrentTab();
+    }, SAVE_INTERVAL);
+} catch (err) {
+    console.warn('Failed to start WebSocket server for extension communication:', err);
+}
+
+module.exports = { startWebSocketServer };

@@ -1,12 +1,10 @@
 {
   "type": "commonjs",
   "dependencies": {
-    "active-win": "^8.2.1",
-    "better-sqlite3": "^11.10.0",
     "electron-store": "^8.2.0",
     "ws": "^8.18.3"
   },
-  "name": "active_url",
+  "name": "active_url_extension",
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
@@ -16,8 +14,8 @@
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "build": {
-    "appId": "com.quantumunity.activewindows",
-    "productName": "ActiveWindows",
+    "appId": "com.himanshu.activeurl",
+    "productName": "ActiveUrlExtension",
     "directories": {
       "buildResources": "build",
       "output": "dist"
@@ -30,7 +28,7 @@
         "nsis",
         "portable"
       ],
-      "publisherName": "QuantumUnitySolution"
+      "publisherName": "himanshu"
     },
     "nsis": {
       "oneClick": false,

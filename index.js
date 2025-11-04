@@ -17,6 +17,7 @@ function createWindow() {
     });
 
     mainWindow.loadFile(path.join(__dirname, 'index.html'));
+    mainWindow.webContents.openDevTools();
 }
 
     // Start app and create window. Also start the live watcher and the extractor script when ready.
